@@ -1,29 +1,311 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { apiRequest } from '../lib/api';
 import { categoryOptions, defaultCaseData, logoOptions, productTypeOptions, steps } from './caseEditor/constants';
 import { validateCase } from './caseEditor/validators';
 
+function InputField({ label, value, onChange, placeholder, error, multiline = false, required = true, debug, debugKey }) {
+  return (
+    <div className="mb-5">
+      <label className="block font-black font-mono uppercase text-sm mb-2">
+        {label}
+        {required && <span className="text-red-500 ml-1">*</span>}
+      </label>
+      {multiline ? (
+        <textarea
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className={`w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] min-h-[120px] ${
+            error ? 'border-red-500' : ''
+          }`}
+        />
+      ) : (
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className={`w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] ${
+            error ? 'border-red-500' : ''
+          }`}
+        />
+      )}
+      {error && (
+        <p className="text-red-500 font-mono text-sm mt-2">⚠️ {error}</p>
+      )}
+
+      {debug && debugKey === 'title' && (
+        <div className="mt-2 font-mono text-xs text-gray-600 break-words">
+          <div>debug.titleLen: {String(value?.length ?? 0)}</div>
+          <div>debug.title: {String(value ?? '')}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SelectField({ label, value, onChange, options, required = true }) {
+  return (
+    <div className="mb-5">
+      <label className="block font-black font-mono uppercase text-sm mb-2">
+        {label}
+        {required && <span className="text-red-500 ml-1">*</span>}
+      </label>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] bg-white"
+      >
+        {options.map(opt => (
+          <option key={opt} value={opt}>{opt}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function RadioField({ label, value, onChange, options, required = true }) {
+  return (
+    <div className="mb-5">
+      <label className="block font-black font-mono uppercase text-sm mb-2">
+        {label}
+        {required && <span className="text-red-500 ml-1">*</span>}
+      </label>
+      <div className="flex gap-6">
+        {options.map(opt => (
+          <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="radio"
+              name={label}
+              value={opt.value}
+              checked={value === opt.value}
+              onChange={(e) => onChange(e.target.value)}
+              className="w-5 h-5"
+            />
+            <span className="font-mono">{opt.label}</span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RatingInput({ label, value, onChange }) {
+  return (
+    <div className="mb-5">
+      <label className="block font-black font-mono uppercase text-sm mb-2">
+        {label}
+      </label>
+      <div className="flex gap-3 items-center">
+        {[1, 2, 3, 4, 5].map((score) => (
+          <button
+            key={score}
+            type="button"
+            onClick={() => onChange(score)}
+            className={`w-12 h-12 border-4 border-black font-black font-mono text-lg flex items-center justify-center ${
+              value >= score ? 'bg-[#ffeb3b]' : 'bg-white'
+            }`}
+          >
+            {score}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function getSupabaseRestBaseUrl() {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+  if (!baseUrl) throw new Error('Missing VITE_SUPABASE_URL');
+  return `${baseUrl.replace(/\/$/, '')}/rest/v1`;
+}
+
+function getSupabaseAnonKey() {
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!anonKey) throw new Error('Missing VITE_SUPABASE_ANON_KEY');
+  return anonKey;
+}
+
+async function supabaseRestRequest(pathWithQuery, { method = 'GET', token, body, timeoutMs = 15000 } = {}) {
+  const base = getSupabaseRestBaseUrl();
+  const anonKey = getSupabaseAnonKey();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers = {
+      apikey: anonKey,
+      Authorization: `Bearer ${token || anonKey}`
+    };
+
+    const init = {
+      method,
+      headers,
+      signal: controller.signal
+    };
+
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Prefer'] = 'return=representation';
+      init.body = JSON.stringify(body);
+    }
+
+    const res = await fetch(`${base}${pathWithQuery.startsWith('/') ? '' : '/'}${pathWithQuery}`, init);
+    const text = await res.text();
+    const data = text ? (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    })() : null;
+
+    if (!res.ok) {
+      const message = (data && typeof data === 'object' && 'message' in data && data.message)
+        ? data.message
+        : `Request failed: ${res.status}`;
+      const err = new Error(message);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function toCaseInsertPayload(formData, userId, status) {
+  return {
+    title: formData.title,
+    category: formData.category || null,
+    product_type: formData.productType || null,
+    logo: formData.logo || null,
+    tags: Array.isArray(formData.tags) ? formData.tags : [],
+    case_type: formData.caseType || 'failure',
+    custom_industry: formData.customIndustry || null,
+    profit_amount: formData.profitAmount || null,
+    loss_amount: formData.lossAmount || null,
+    profile: formData.profile || {},
+    success: formData.success || {},
+    failure: formData.failure || {},
+    assessment: formData.assessment || {},
+    rebuild: formData.rebuild || {},
+    execution: formData.execution || {},
+    monetization: formData.monetization || {},
+    market_potential_score: formData.marketPotentialScore ?? null,
+    potential_scale: formData.potentialScale ?? null,
+    rebuild_potential: formData.rebuildPotential ?? null,
+    disclaimer: formData.disclaimer || null,
+    status,
+    created_by: userId
+  };
+}
+
+function toCaseUpdatePayload(formData, status) {
+  return {
+    title: formData.title,
+    category: formData.category || null,
+    product_type: formData.productType || null,
+    logo: formData.logo || null,
+    tags: Array.isArray(formData.tags) ? formData.tags : [],
+    case_type: formData.caseType || 'failure',
+    custom_industry: formData.customIndustry || null,
+    profit_amount: formData.profitAmount || null,
+    loss_amount: formData.lossAmount || null,
+    profile: formData.profile || {},
+    success: formData.success || {},
+    failure: formData.failure || {},
+    assessment: formData.assessment || {},
+    rebuild: formData.rebuild || {},
+    execution: formData.execution || {},
+    monetization: formData.monetization || {},
+    market_potential_score: formData.marketPotentialScore ?? null,
+    potential_scale: formData.potentialScale ?? null,
+    rebuild_potential: formData.rebuildPotential ?? null,
+    disclaimer: formData.disclaimer || null,
+    status
+  };
+}
+
 export default function CaseEditor({ caseData = null, onSave, onCancel }) {
-  const [formData, setFormData] = useState(defaultCaseData);
+  const { user, getToken } = useAuth();
+  const navigate = useNavigate();
+
+  const cloneDefault = useMemo(() => {
+    return () => {
+      try {
+        return structuredClone(defaultCaseData);
+      } catch {
+        return JSON.parse(JSON.stringify(defaultCaseData));
+      }
+    };
+  }, []);
+
+  const initialDataRef = useRef(null);
+  if (!initialDataRef.current) {
+    initialDataRef.current = cloneDefault();
+  }
+
+  const [formData, setFormData] = useState(initialDataRef.current);
   const [currentStep, setCurrentStep] = useState(1);
   const [errors, setErrors] = useState({});
-  const [loading, setLoading] = useState(false);
-  const [tagInput, setTagInput] = useState('');
   const [showSubmitErrors, setShowSubmitErrors] = useState(false);
-  const { getToken } = useAuth();
-  const totalSteps = 6;
+  const [loading, setLoading] = useState(false);
+  const totalSteps = 5;
+
+  const [tagInput, setTagInput] = useState('');
+  const [officialTags, setOfficialTags] = useState([]);
+  const [recommendedTags, setRecommendedTags] = useState([]);
+  const [industries, setIndustries] = useState([]);
+  const [industryQuery, setIndustryQuery] = useState('');
+  const [selectedIndustryIds, setSelectedIndustryIds] = useState([]);
+  const [customIndustry, setCustomIndustry] = useState('');
+  const [industrySelectId, setIndustrySelectId] = useState('');
+
+  const lastHydratedIdRef = useRef(null);
+
+  const editingId = caseData?.id || null;
+
+  const debug = typeof window !== 'undefined' && window.__CASE_EDITOR_DEBUG__;
 
   useEffect(() => {
-    if (caseData) {
-      setFormData({
-        ...defaultCaseData,
-        ...caseData,
-        tags: caseData.tags || [],
-        caseType: caseData.caseType || 'failure'
+    if (debug) {
+      console.log('[CaseEditor hydrate effect]', {
+        editingId,
+        lastHydratedId: lastHydratedIdRef.current
       });
     }
-  }, [caseData]);
+    if (editingId && lastHydratedIdRef.current === editingId) return;
+
+    if (!editingId) {
+      setFormData(cloneDefault());
+      lastHydratedIdRef.current = null;
+      return;
+    }
+
+    const base = cloneDefault();
+    setFormData({
+      ...base,
+      ...caseData,
+      tags: caseData?.tags || [],
+      caseType: caseData?.caseType || 'failure'
+    });
+
+    setCustomIndustry(caseData?.customIndustry || caseData?.custom_industry || '');
+
+    lastHydratedIdRef.current = editingId;
+  }, [editingId, cloneDefault]);
+
+  useEffect(() => {
+    if (!debug) return;
+    console.log('[CaseEditor formData snapshot]', {
+      title: formData?.title,
+      titleLen: formData?.title?.length
+    });
+  }, [debug, formData?.title]);
 
   const validateAll = () => {
     const newErrors = validateCase(formData);
@@ -32,13 +314,34 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
   };
 
   const addTag = () => {
-    if (tagInput.trim() && !formData.tags.includes(tagInput.trim())) {
+    const next = tagInput.trim();
+    if (!next) return;
+    if (formData.tags.includes(next)) return;
+    if ((formData.tags?.length || 0) >= 8) {
+      alert('标签最多只能添加 8 个');
+      return;
+    }
+    {
       setFormData(prev => ({
         ...prev,
-        tags: [...prev.tags, tagInput.trim()]
+        tags: [...prev.tags, next]
       }));
       setTagInput('');
     }
+  };
+
+  const addTagQuick = (tag) => {
+    const next = String(tag || '').trim();
+    if (!next) return;
+    if (formData.tags.includes(next)) return;
+    if ((formData.tags?.length || 0) >= 8) {
+      alert('标签最多只能添加 8 个');
+      return;
+    }
+    setFormData(prev => ({
+      ...prev,
+      tags: [...prev.tags, next]
+    }));
   };
 
   const removeTag = (tag) => {
@@ -48,7 +351,129 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
     }));
   };
 
+  useEffect(() => {
+    const fetchOfficialTags = async () => {
+      try {
+        const data = await supabaseRestRequest('/tags?select=name,is_official&is_official=eq.true&order=name.asc&limit=200');
+        const rows = Array.isArray(data) ? data : [];
+        setOfficialTags(rows.map(r => r?.name).filter(Boolean));
+      } catch (e) {
+        console.error('Failed to fetch tags:', e);
+        setOfficialTags([]);
+      }
+    };
+    fetchOfficialTags();
+  }, []);
+
+  useEffect(() => {
+    const fetchIndustries = async () => {
+      try {
+        const data = await supabaseRestRequest('/industries?select=id,name,slug,is_active&is_active=eq.true&order=name.asc&limit=500');
+        const rows = Array.isArray(data) ? data : [];
+        setIndustries(rows);
+      } catch (e) {
+        console.error('Failed to fetch industries:', e);
+        setIndustries([]);
+      }
+    };
+    fetchIndustries();
+  }, []);
+
+  useEffect(() => {
+    const fetchSelectedIndustries = async () => {
+      try {
+        if (!caseData?.id) {
+          setSelectedIndustryIds([]);
+          return;
+        }
+        const data = await supabaseRestRequest(`/case_industries?select=industry_id&case_id=eq.${caseData.id}&limit=20`);
+        const rows = Array.isArray(data) ? data : [];
+        setSelectedIndustryIds(rows.map(r => r?.industry_id).filter((v) => typeof v === 'number'));
+      } catch (e) {
+        console.error('Failed to fetch case industries:', e);
+        setSelectedIndustryIds([]);
+      }
+    };
+    fetchSelectedIndustries();
+  }, [caseData?.id]);
+
+  const selectedIndustryNames = useMemo(() => {
+    const idSet = new Set(selectedIndustryIds);
+    return (Array.isArray(industries) ? industries : [])
+      .filter((it) => idSet.has(it.id))
+      .map((it) => it?.name)
+      .filter(Boolean);
+  }, [industries, selectedIndustryIds]);
+
+  const shouldShowCustomIndustry = selectedIndustryNames.includes('其他');
+
+  useEffect(() => {
+    if (!shouldShowCustomIndustry && customIndustry) {
+      setCustomIndustry('');
+    }
+  }, [shouldShowCustomIndustry]);
+
+  useEffect(() => {
+    const text = [
+      formData?.title,
+      formData?.category,
+      formData?.productType,
+      formData?.failure?.fatalFlaw,
+      formData?.success?.successFactor,
+      formData?.failure?.lessonsLearned,
+      formData?.success?.successLessons,
+      formData?.profile?.coreTech,
+      formData?.profile?.vision
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+
+    if (!text) {
+      setRecommendedTags([]);
+      return;
+    }
+
+    const dict = [
+      { k: ['市场', '需求', '用户'], t: '市场需求不足' },
+      { k: ['商业模式', '变现', '盈利'], t: '商业模式失败' },
+      { k: ['单位经济', '单元经济'], t: '单位经济模型失败' },
+      { k: ['烧钱', '补贴', '亏损'], t: '烧钱过快' },
+      { k: ['增长', '获客', '拉新'], t: '增长停滞' },
+      { k: ['获客成本', 'cac'], t: '获客成本过高' },
+      { k: ['留存', '复购'], t: '留存问题' },
+      { k: ['体验', '产品不可用', 'bug'], t: '产品体验差' },
+      { k: ['技术', '性能', '瓶颈'], t: '技术瓶颈' },
+      { k: ['团队', '管理', '组织'], t: '团队/管理问题' },
+      { k: ['竞争', '对手', '红海'], t: '竞争激烈' },
+      { k: ['定价', '价格'], t: '定价策略错误' },
+      { k: ['融资', '投资', '募资'], t: '融资失败' },
+      { k: ['现金流', '资金链'], t: '现金流断裂' },
+      { k: ['合规', '监管', '政策'], t: '合规/监管风险' },
+      { k: ['战略', '方向', '定位'], t: '战略失误' }
+    ];
+
+    const suggested = [];
+    for (const item of dict) {
+      if (suggested.length >= 5) break;
+      if (item.k.some((kw) => text.includes(kw))) {
+        suggested.push(item.t);
+      }
+    }
+
+    const uniq = Array.from(new Set(suggested)).filter((t) => !formData.tags.includes(t));
+    setRecommendedTags(uniq);
+  }, [formData]);
+
   const handleInputChange = (section, field, value) => {
+    if (debug && field === 'title') {
+      console.log('[CaseEditor input]', {
+        section,
+        field,
+        value,
+        valueLen: typeof value === 'string' ? value.length : undefined
+      });
+    }
     if (section === '') {
       setFormData(prev => ({ ...prev, [field]: value }));
     } else {
@@ -83,30 +508,73 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
       alert('请填写所有必填项目后再提交！');
       return;
     }
+
+    if (!user?.id) {
+      alert('请先登录');
+      return;
+    }
     
     setLoading(true);
     try {
-      const token = getToken();
+      const token = getToken?.();
 
-      const submitData = {
-        ...formData,
-        status: 'pending'
-      };
+      const normalizedCustomIndustry = shouldShowCustomIndustry
+        ? String(customIndustry || '').trim()
+        : '';
 
       if (caseData?.id) {
-        const result = await apiRequest(`/cases/${caseData.id}`, {
-          method: 'PUT',
+        const payload = toCaseUpdatePayload({
+          ...formData,
+          customIndustry: normalizedCustomIndustry || null
+        }, 'pending');
+        const result = await supabaseRestRequest(`/cases?id=eq.${caseData.id}`, {
+          method: 'PATCH',
           token,
-          body: submitData,
+          body: payload
         });
-        if (onSave) onSave(result);
+
+        const row = Array.isArray(result) ? result[0] : result;
+
+        try {
+          await supabaseRestRequest(`/case_industries?case_id=eq.${caseData.id}`, { method: 'DELETE', token });
+          if (selectedIndustryIds.length > 0) {
+            await supabaseRestRequest('/case_industries', {
+              method: 'POST',
+              token,
+              body: selectedIndustryIds.map((industryId) => ({ case_id: caseData.id, industry_id: industryId }))
+            });
+          }
+        } catch (e) {
+          console.error('Failed to sync case industries:', e);
+        }
+
+        if (onSave) onSave(row);
       } else {
-        const result = await apiRequest('/cases', {
+        const payload = toCaseInsertPayload({
+          ...formData,
+          customIndustry: normalizedCustomIndustry || null
+        }, user.id, 'pending');
+        const result = await supabaseRestRequest('/cases', {
           method: 'POST',
           token,
-          body: submitData,
+          body: payload
         });
-        if (onSave) onSave(result);
+
+        const row = Array.isArray(result) ? result[0] : result;
+
+        try {
+          if (row?.id && selectedIndustryIds.length > 0) {
+            await supabaseRestRequest('/case_industries', {
+              method: 'POST',
+              token,
+              body: selectedIndustryIds.map((industryId) => ({ case_id: row.id, industry_id: industryId }))
+            });
+          }
+        } catch (e) {
+          console.error('Failed to write case industries:', e);
+        }
+
+        if (onSave) onSave(row);
       }
     } catch (error) {
       alert('提交失败: ' + error.message);
@@ -115,79 +583,6 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
     }
   };
 
-  const InputField = ({ label, value, onChange, placeholder, error, multiline = false, required = true }) => (
-    <div className="mb-5">
-      <label className="block font-black font-mono uppercase text-sm mb-2">
-        {label}
-        {required && <span className="text-red-500 ml-1">*</span>}
-      </label>
-      {multiline ? (
-        <textarea
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          className={`w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] min-h-[120px] ${
-            error ? 'border-red-500' : ''
-          }`}
-        />
-      ) : (
-        <input
-          type="text"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          className={`w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] ${
-            error ? 'border-red-500' : ''
-          }`}
-        />
-      )}
-      {error && (
-        <p className="text-red-500 font-mono text-sm mt-2">⚠️ {error}</p>
-      )}
-    </div>
-  );
-
-  const SelectField = ({ label, value, onChange, options, required = true }) => (
-    <div className="mb-5">
-      <label className="block font-black font-mono uppercase text-sm mb-2">
-        {label}
-        {required && <span className="text-red-500 ml-1">*</span>}
-      </label>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] bg-white"
-      >
-        {options.map(opt => (
-          <option key={opt} value={opt}>{opt}</option>
-        ))}
-      </select>
-    </div>
-  );
-
-  const RadioField = ({ label, value, onChange, options, required = true }) => (
-    <div className="mb-5">
-      <label className="block font-black font-mono uppercase text-sm mb-2">
-        {label}
-        {required && <span className="text-red-500 ml-1">*</span>}
-      </label>
-      <div className="flex gap-6">
-        {options.map(opt => (
-          <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="radio"
-              name={label}
-              value={opt.value}
-              checked={value === opt.value}
-              onChange={(e) => onChange(e.target.value)}
-              className="w-5 h-5"
-            />
-            <span className="font-mono">{opt.label}</span>
-          </label>
-        ))}
-      </div>
-    </div>
-  );
 
   const renderStep1 = () => (
     <div className="space-y-6">
@@ -202,6 +597,7 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
           onChange={(v) => handleInputChange('', 'title', v)}
           placeholder="请输入案例标题"
           error={showSubmitErrors ? errors.title : ''}
+          debugKey="title"
         />
         <RadioField
           label="案例类型"
@@ -252,6 +648,98 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
           onChange={(v) => handleInputChange('', 'category', v)}
           options={categoryOptions}
         />
+
+        <div className="md:col-span-2">
+          <label className="block font-black font-mono uppercase text-sm mb-2">
+            行业（最多选择 3 个）
+          </label>
+          <div className="mb-3 flex gap-2 flex-wrap">
+            {selectedIndustryIds.map((id) => {
+              const found = industries.find((x) => x.id === id);
+              const label = found?.name || String(id);
+              return (
+                <span key={id} className="tag bg-[#ffeb3b] px-3 py-1 flex items-center gap-2">
+                  {label}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIndustryIds((prev) => prev.filter((x) => x !== id))}
+                    className="font-black hover:text-red-500"
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+
+          <select
+            value={industrySelectId}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setIndustrySelectId(raw);
+              const id = Number(raw);
+              if (!id || Number.isNaN(id)) return;
+              const disabled = selectedIndustryIds.includes(id) || selectedIndustryIds.length >= 3;
+              if (disabled) return;
+              setSelectedIndustryIds((prev) => [...prev, id]);
+              setIndustrySelectId('');
+            }}
+            className="w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b] bg-white"
+          >
+            <option value="">下拉选择行业（推荐）</option>
+            {(Array.isArray(industries) ? industries : []).map((it) => (
+              <option
+                key={it.id}
+                value={String(it.id)}
+                disabled={selectedIndustryIds.includes(it.id) || selectedIndustryIds.length >= 3}
+              >
+                {it.name}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            value={industryQuery}
+            onChange={(e) => setIndustryQuery(e.target.value)}
+            placeholder="搜索行业（如：AI、SaaS、医疗）"
+            className="w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b]"
+          />
+
+          {industryQuery.trim() && (
+            <div className="mt-2 max-h-56 overflow-auto border-4 border-black bg-white">
+              {industries
+                .filter((it) => {
+                  const q = industryQuery.trim().toLowerCase();
+                  return String(it?.name || '').toLowerCase().includes(q) || String(it?.slug || '').toLowerCase().includes(q);
+                })
+                .slice(0, 20)
+                .map((it) => {
+                  const disabled = selectedIndustryIds.includes(it.id) || selectedIndustryIds.length >= 3;
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        if (disabled) return;
+                        setSelectedIndustryIds((prev) => [...prev, it.id]);
+                        setIndustryQuery('');
+                      }}
+                      className="w-full text-left px-4 py-3 border-b-2 border-black font-mono text-sm disabled:opacity-50"
+                    >
+                      {it.name}
+                    </button>
+                  );
+                })}
+
+              {industries.length === 0 && (
+                <div className="px-4 py-3 font-mono text-sm">行业库加载中或为空</div>
+              )}
+            </div>
+          )}
+        </div>
+
         <SelectField
           label="产品类型"
           value={formData.productType}
@@ -271,7 +759,7 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
       
       <div className="mb-5">
         <label className="block font-black font-mono uppercase text-sm mb-2">
-          标签
+          标签（最多 8 个）
         </label>
         <div className="flex gap-2 mb-3 flex-wrap">
           {formData.tags.map(tag => (
@@ -304,6 +792,57 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
             添加
           </button>
         </div>
+
+        {recommendedTags.length > 0 && (
+          <div className="mt-4">
+            <div className="font-black font-mono uppercase text-xs mb-2">系统推荐（点击添加）</div>
+            <div className="flex gap-2 flex-wrap">
+              {recommendedTags.slice(0, 5).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => addTagQuick(t)}
+                  className="brutal-btn bg-white px-3 py-1.5 text-xs font-mono uppercase"
+                >
+                  + {t}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {officialTags.length > 0 && (
+          <div className="mt-4">
+            <div className="font-black font-mono uppercase text-xs mb-2">常用标签（点击添加）</div>
+            <div className="flex gap-2 flex-wrap">
+              {officialTags.slice(0, 24).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => addTagQuick(t)}
+                  className="brutal-btn bg-white px-3 py-1.5 text-xs font-mono uppercase"
+                >
+                  + {t}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {shouldShowCustomIndustry && (
+          <div className="mt-4">
+            <label className="block font-black font-mono uppercase text-sm mb-2">
+              自定义行业（仅备注，不参与筛选）
+            </label>
+            <input
+              type="text"
+              value={customIndustry}
+              onChange={(e) => setCustomIndustry(e.target.value)}
+              placeholder="例如：宠物用品、二手奢侈品、跨境独立站..."
+              className="w-full px-4 py-4 font-sans text-lg border-4 border-black focus:outline-none focus:ring-4 focus:ring-[#ffeb3b]"
+            />
+          </div>
+        )}
       </div>
       
       <div className="border-t-4 border-black pt-6">
@@ -498,28 +1037,6 @@ export default function CaseEditor({ caseData = null, onSave, onCancel }) {
       </div>
     );
   };
-
-  const RatingInput = ({ label, value, onChange }) => (
-    <div className="mb-5">
-      <label className="block font-black font-mono uppercase text-sm mb-2">
-        {label}
-      </label>
-      <div className="flex gap-3 items-center">
-        {[1, 2, 3, 4, 5].map((score) => (
-          <button
-            key={score}
-            type="button"
-            onClick={() => onChange(score)}
-            className={`w-12 h-12 border-4 border-black font-black font-mono text-lg flex items-center justify-center ${
-              value >= score ? 'bg-[#ffeb3b]' : 'bg-white'
-            }`}
-          >
-            {score}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
 
   const renderStep3 = () => {
     const isFailure = formData.caseType === 'failure';

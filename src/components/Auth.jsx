@@ -98,13 +98,19 @@ export default function Auth() {
   const validateForm = () => {
     const newErrors = {};
 
-    if (!formData.username.trim()) {
-      newErrors.username = '请输入用户名';
-    } else if (formData.username.length < 3) {
-      newErrors.username = '用户名至少3个字符';
-    }
+    if (mode === 'login') {
+      if (!formData.email.trim()) {
+        newErrors.email = '请输入邮箱';
+      } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
+        newErrors.email = '请输入有效的邮箱地址';
+      }
+    } else {
+      if (!formData.username.trim()) {
+        newErrors.username = '请输入用户名';
+      } else if (formData.username.length < 3) {
+        newErrors.username = '用户名至少3个字符';
+      }
 
-    if (mode === 'register') {
       if (!formData.email.trim()) {
         newErrors.email = '请输入邮箱';
       } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
@@ -142,7 +148,7 @@ export default function Auth() {
       let result;
       
       if (mode === 'login') {
-        result = await login(formData.username, formData.password, isAdmin);
+        result = await login(formData.email, formData.password, isAdmin);
       } else {
         result = await register(formData.username, formData.email, formData.password);
       }
@@ -238,27 +244,27 @@ export default function Auth() {
           )}
 
           <form onSubmit={handleSubmit}>
-            <InputField
-              label="用户名"
-              type="text"
-              value={formData.username}
-              onChange={(v) => handleInputChange('username', v)}
-              placeholder="请输入用户名"
-              icon="👤"
-              error={errors.username}
-            />
-
             {mode === 'register' && (
               <InputField
-                label="邮箱"
-                type="email"
-                value={formData.email}
-                onChange={(v) => handleInputChange('email', v)}
-                placeholder="请输入邮箱地址"
-                icon="📧"
-                error={errors.email}
+                label="用户名"
+                type="text"
+                value={formData.username}
+                onChange={(v) => handleInputChange('username', v)}
+                placeholder="请输入用户名"
+                icon="👤"
+                error={errors.username}
               />
             )}
+
+            <InputField
+              label="邮箱"
+              type="email"
+              value={formData.email}
+              onChange={(v) => handleInputChange('email', v)}
+              placeholder="请输入邮箱地址"
+              icon="📧"
+              error={errors.email}
+            />
 
             <InputField
               label="密码"
@@ -330,7 +336,7 @@ export default function Auth() {
         </div>
 
         <div className="text-center mt-8 font-mono text-xs text-gray-500">
-          <p>默认管理员账号：admin / admin123</p>
+          <p>管理员账号请在 Supabase 中手动配置</p>
         </div>
       </div>
 

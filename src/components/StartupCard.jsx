@@ -62,6 +62,7 @@ function RatingBar({ value, label, color }) {
 export default function StartupCard({ startup }) {
   const hasCauses = startup.causes && Array.isArray(startup.causes) && startup.causes.length > 0;
   const hasCategories = startup.categories && Array.isArray(startup.categories) && startup.categories.length > 0;
+  const hasIndustries = startup.industries && Array.isArray(startup.industries) && startup.industries.length > 0;
   const isSuccessCase = startup.caseType === 'success';
   
   const displayAmount = isSuccessCase ? 
@@ -125,6 +126,16 @@ export default function StartupCard({ startup }) {
                 className={`tag text-xs border-2 text-black ${causeColors[cause] || 'bg-gray-100 border-gray-400'}`}
               >
                 {cause}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {hasIndustries && (
+          <div className="flex flex-wrap gap-1 mb-3">
+            {startup.industries.slice(0, 3).map((industry) => (
+              <span key={industry} className="tag bg-blue-50 text-black border-2 border-blue-300 text-xs">
+                {industry}
               </span>
             ))}
           </div>

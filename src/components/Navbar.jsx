@@ -82,7 +82,8 @@ export default function Navbar({ activeSection, setActiveSection }) {
                 {isAdmin && (
                   <Link
                     to="/admin"
-                    className="brutal-btn bg-red-500 text-white px-4 py-2 text-xs font-mono uppercase tracking-wide hidden sm:block"
+                    className="brutal-btn px-4 py-2 text-xs font-mono uppercase tracking-wide hidden sm:block"
+                    style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
                   >
                     🔧 管理员后台
                   </Link>
@@ -173,7 +174,8 @@ export default function Navbar({ activeSection, setActiveSection }) {
                   <Link
                     to="/admin"
                     onClick={() => setMobileOpen(false)}
-                    className="brutal-btn bg-red-500 text-white w-full py-3 text-sm font-mono uppercase block text-center"
+                    className="brutal-btn w-full py-3 text-sm font-mono uppercase block text-center"
+                    style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
                   >
                     🔧 管理员后台
                   </Link>

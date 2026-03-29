@@ -13,18 +13,14 @@ const userNavItems = [
 
 export default function UserPanel() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
-    if (!user) {
-      navigate('/auth');
-    } else {
-      setTimeout(() => setLoading(false), 0);
-    }
-  }, [user, navigate]);
+    if (loading) return;
+    if (!user) navigate('/auth');
+  }, [loading, user, navigate]);
 
   if (loading) {
     return (

@@ -1,6 +1,79 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { apiRequest } from '../../lib/api';
+
+function getSupabaseRestBaseUrl() {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+  if (!baseUrl) throw new Error('Missing VITE_SUPABASE_URL');
+  return `${baseUrl.replace(/\/$/, '')}/rest/v1`;
+}
+
+function getSupabaseAnonKey() {
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!anonKey) throw new Error('Missing VITE_SUPABASE_ANON_KEY');
+  return anonKey;
+}
+
+async function supabaseRestRequest(pathWithQuery, { method = 'GET', token, body, timeoutMs = 15000 } = {}) {
+  const base = getSupabaseRestBaseUrl();
+  const anonKey = getSupabaseAnonKey();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers = {
+      apikey: anonKey,
+      Authorization: `Bearer ${token || anonKey}`
+    };
+
+    const init = {
+      method,
+      headers,
+      signal: controller.signal
+    };
+
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Prefer'] = 'return=representation';
+      init.body = JSON.stringify(body);
+    }
+
+    const res = await fetch(`${base}${pathWithQuery.startsWith('/') ? '' : '/'}${pathWithQuery}`, init);
+    const text = await res.text();
+    const data = text ? (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    })() : null;
+
+    if (!res.ok) {
+      const message = (data && typeof data === 'object' && 'message' in data && data.message)
+        ? data.message
+        : `Request failed: ${res.status}`;
+      const err = new Error(message);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function normalizeCaseForUi(row) {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    ...row,
+    isRecommended: row.isRecommended ?? row.is_recommended,
+    reviewNotes: row.reviewNotes ?? row.review_notes,
+    createdAt: row.createdAt ?? row.created_at,
+    updatedAt: row.updatedAt ?? row.updated_at,
+    authorName: row.authorName ?? row.author_name
+  };
+}
 
 function CaseStatusBadge({ status }) {
   const statusConfig = {
@@ -83,18 +156,26 @@ export default function CaseManagement() {
   const [actionLoading, setActionLoading] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState({ isOpen: false, type: 'warning', title: '', message: '', onConfirm: null });
   const [toast, setToast] = useState(null);
-  const { getToken } = useAuth();
+  const { getToken, user } = useAuth();
 
   const fetchCases = useCallback(async () => {
     try {
-      const token = getToken();
+      const token = getToken?.();
 
-      const endpoint = filter === 'pending' 
-        ? '/admin/cases/pending'
-        : '/cases';
+      const data = await supabaseRestRequest(
+        `/cases?select=id,title,logo,status,is_recommended,review_notes,created_by,created_at,updated_at&status=eq.${filter}&order=created_at.desc&limit=200`,
+        { token }
+      );
 
-      const data = await apiRequest(endpoint, { token });
-      setCases(Array.isArray(data) ? data : []);
+      const rows = (Array.isArray(data) ? data : []).map((r) => {
+        const c = normalizeCaseForUi(r);
+        return {
+          ...c,
+          authorName: c.authorName || (c.created_by ? String(c.created_by).slice(0, 8) : '未知')
+        };
+      });
+
+      setCases(rows);
     } catch (error) {
       console.error('Failed to fetch cases:', error);
     } finally {
@@ -109,11 +190,16 @@ export default function CaseManagement() {
   const handleApprove = async (caseId) => {
     setActionLoading(caseId);
     try {
-      const token = getToken();
-      await apiRequest(`/admin/cases/${caseId}/approve`, {
-        method: 'PUT',
+      const token = getToken?.();
+      await supabaseRestRequest(`/cases?id=eq.${caseId}`, {
+        method: 'PATCH',
         token,
-        body: { reviewNotes: '审核通过' },
+        body: {
+          status: 'published',
+          reviewer_id: user?.id || null,
+          review_notes: '审核通过',
+          reviewed_at: new Date().toISOString()
+        }
       });
       setToast({ message: '案例已批准', type: 'success' });
       await fetchCases();
@@ -128,11 +214,16 @@ export default function CaseManagement() {
   const handleReject = async (caseId) => {
     setActionLoading(caseId);
     try {
-      const token = getToken();
-      await apiRequest(`/admin/cases/${caseId}/reject`, {
-        method: 'PUT',
+      const token = getToken?.();
+      await supabaseRestRequest(`/cases?id=eq.${caseId}`, {
+        method: 'PATCH',
         token,
-        body: { reviewNotes: '审核未通过' },
+        body: {
+          status: 'rejected',
+          reviewer_id: user?.id || null,
+          review_notes: '审核未通过',
+          reviewed_at: new Date().toISOString()
+        }
       });
       setToast({ message: '案例已拒绝', type: 'success' });
       await fetchCases();
@@ -156,11 +247,16 @@ export default function CaseManagement() {
         setActionLoading(caseId);
         setConfirmDialog({ isOpen: false, onConfirm: null });
         try {
-          const token = getToken();
-          await apiRequest(`/admin/cases/${caseId}/return-to-pending`, {
-            method: 'PUT',
+          const token = getToken?.();
+          await supabaseRestRequest(`/cases?id=eq.${caseId}`, {
+            method: 'PATCH',
             token,
-            body: { reviewNotes: '管理员退回待审核' },
+            body: {
+              status: 'pending',
+              reviewer_id: user?.id || null,
+              review_notes: '管理员退回待审核',
+              reviewed_at: new Date().toISOString()
+            }
           });
           setToast({ message: '案例已退回待审核', type: 'success' });
           await fetchCases();
@@ -186,8 +282,8 @@ export default function CaseManagement() {
         setActionLoading(caseId);
         setConfirmDialog({ isOpen: false, onConfirm: null });
         try {
-          const token = getToken();
-          await apiRequest(`/admin/cases/${caseId}`, { method: 'DELETE', token });
+          const token = getToken?.();
+          await supabaseRestRequest(`/cases?id=eq.${caseId}`, { method: 'DELETE', token });
           setToast({ message: '案例已删除', type: 'success' });
           await fetchCases();
         } catch (error) {
@@ -203,8 +299,16 @@ export default function CaseManagement() {
   const handleRecommend = async (caseId) => {
     setActionLoading(caseId);
     try {
-      const token = getToken();
-      await apiRequest(`/admin/cases/${caseId}/recommend`, { method: 'PUT', token });
+      const token = getToken?.();
+      await supabaseRestRequest(`/cases?id=eq.${caseId}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          is_recommended: true,
+          recommended_at: new Date().toISOString(),
+          recommended_by: user?.id || null
+        }
+      });
       setToast({ message: '案例已推荐到首页', type: 'success' });
       await fetchCases();
     } catch (error) {
@@ -218,8 +322,16 @@ export default function CaseManagement() {
   const handleUnrecommend = async (caseId) => {
     setActionLoading(caseId);
     try {
-      const token = getToken();
-      await apiRequest(`/admin/cases/${caseId}/unrecommend`, { method: 'PUT', token });
+      const token = getToken?.();
+      await supabaseRestRequest(`/cases?id=eq.${caseId}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          is_recommended: false,
+          recommended_at: null,
+          recommended_by: null
+        }
+      });
       setToast({ message: '案例已取消推荐', type: 'success' });
       await fetchCases();
     } catch (error) {
@@ -289,14 +401,16 @@ export default function CaseManagement() {
                     <button
                       onClick={() => handleApprove(c.id)}
                       disabled={actionLoading === c.id}
-                      className="brutal-btn bg-green-500 text-white px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      className="brutal-btn px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      style={{ backgroundColor: '#22c55e', color: '#ffffff' }}
                     >
                       ✅ 批准
                     </button>
                     <button
                       onClick={() => handleReject(c.id)}
                       disabled={actionLoading === c.id}
-                      className="brutal-btn bg-red-500 text-white px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      className="brutal-btn px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
                     >
                       ❌ 拒绝
                     </button>
@@ -308,7 +422,8 @@ export default function CaseManagement() {
                       <button
                         onClick={() => handleUnrecommend(c.id)}
                         disabled={actionLoading === c.id}
-                        className="brutal-btn bg-purple-600 text-white px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                        className="brutal-btn px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                        style={{ backgroundColor: '#7c3aed', color: '#ffffff' }}
                       >
                         ⭐ 已推荐
                       </button>
@@ -316,7 +431,8 @@ export default function CaseManagement() {
                       <button
                         onClick={() => handleRecommend(c.id)}
                         disabled={actionLoading === c.id}
-                        className="brutal-btn bg-purple-500 text-white px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                        className="brutal-btn px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                        style={{ backgroundColor: '#a855f7', color: '#ffffff' }}
                       >
                         ⭐ 推荐
                       </button>
@@ -324,14 +440,16 @@ export default function CaseManagement() {
                     <button
                       onClick={() => handleReturnToPending(c.id)}
                       disabled={actionLoading === c.id}
-                      className="brutal-btn bg-yellow-500 text-white px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      className="brutal-btn px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      style={{ backgroundColor: '#eab308', color: '#ffffff' }}
                     >
                       ↩️ 退回待审核
                     </button>
                     <button
                       onClick={() => handleDelete(c.id)}
                       disabled={actionLoading === c.id}
-                      className="brutal-btn bg-red-600 text-white px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      className="brutal-btn px-4 py-2 text-sm font-mono uppercase disabled:opacity-50"
+                      style={{ backgroundColor: '#dc2626', color: '#ffffff' }}
                     >
                       🗑️ 删除
                     </button>

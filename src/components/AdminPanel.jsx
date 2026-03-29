@@ -13,20 +13,18 @@ const adminNavItems = [
 
 export default function AdminPanel() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, loading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
+    if (loading) return;
     if (!user) {
       navigate('/auth');
     } else if (!isAdmin) {
       navigate('/');
-    } else {
-      setTimeout(() => setLoading(false), 0);
     }
-  }, [user, isAdmin, navigate]);
+  }, [loading, user, isAdmin, navigate]);
 
   if (loading) {
     return (

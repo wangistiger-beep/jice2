@@ -20,8 +20,8 @@ export function transformCaseToStartup(caseData) {
     name: caseData.title,
     logo: caseData.logo || '📋',
     capital: caseData.profile?.totalFunding || 'N/A',
-    profitAmount: caseData.profitAmount || '',
-    lossAmount: caseData.lossAmount || '',
+    profitAmount: caseData.profitAmount || caseData.profit_amount || '',
+    lossAmount: caseData.lossAmount || caseData.loss_amount || '',
     capitalRaw: 0,
     lifespan: caseData.profile?.founded
       ? (caseData.profile.closed
@@ -33,13 +33,14 @@ export function transformCaseToStartup(caseData) {
     died: caseData.profile?.closed ? parseInt(caseData.profile.closed) : 0,
     country: '🇺🇸',
     categories: [caseData.category || '其他'],
+    industries: Array.isArray(caseData.industries) ? caseData.industries : [],
     causes: caseData.tags || [],
     description,
-    marketPotentialScore: caseData.marketPotentialScore || 3,
-    potentialScale: caseData.potentialScale || 3,
-    rebuildPotential: caseData.rebuildPotential || 0,
+    marketPotentialScore: caseData.marketPotentialScore || caseData.market_potential_score || 3,
+    potentialScale: caseData.potentialScale || caseData.potential_scale || 3,
+    rebuildPotential: caseData.rebuildPotential || caseData.rebuild_potential || 0,
     difficulty: 3,
     scalability: 3,
-    caseType: caseData.caseType || 'failure'
+    caseType: caseData.caseType || caseData.case_type || 'failure'
   };
 }

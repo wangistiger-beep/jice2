@@ -1,7 +1,83 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { apiRequest } from '../../lib/api';
+
+function getSupabaseRestBaseUrl() {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+  if (!baseUrl) throw new Error('Missing VITE_SUPABASE_URL');
+  return `${baseUrl.replace(/\/$/, '')}/rest/v1`;
+}
+
+function getSupabaseAnonKey() {
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!anonKey) throw new Error('Missing VITE_SUPABASE_ANON_KEY');
+  return anonKey;
+}
+
+async function supabaseRestRequest(pathWithQuery, { method = 'GET', token, body, timeoutMs = 15000, extraHeaders } = {}) {
+  const base = getSupabaseRestBaseUrl();
+  const anonKey = getSupabaseAnonKey();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers = {
+      apikey: anonKey,
+      Authorization: `Bearer ${token || anonKey}`,
+      ...(extraHeaders || {})
+    };
+
+    const init = {
+      method,
+      headers,
+      signal: controller.signal
+    };
+
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Prefer'] = 'return=representation';
+      init.body = JSON.stringify(body);
+    }
+
+    const res = await fetch(`${base}${pathWithQuery.startsWith('/') ? '' : '/'}${pathWithQuery}`, init);
+    const text = await res.text();
+    const data = text ? (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    })() : null;
+
+    if (!res.ok) {
+      const message = (data && typeof data === 'object' && 'message' in data && data.message)
+        ? data.message
+        : `Request failed: ${res.status}`;
+      const err = new Error(message);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+
+    return { data, headers: res.headers };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function supabaseRestCount(pathWithQuery, token) {
+  const { headers } = await supabaseRestRequest(pathWithQuery, {
+    token,
+    extraHeaders: {
+      Prefer: 'count=exact',
+      Range: '0-0'
+    }
+  });
+
+  const contentRange = headers.get('content-range') || '';
+  const match = contentRange.match(/\/(\d+)$/);
+  return match ? Number(match[1]) : 0;
+}
 
 function StatCard({ icon, label, value, color, trend }) {
   return (
@@ -66,31 +142,70 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const { getToken } = useAuth();
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
   const fetchData = useCallback(async () => {
     try {
-      const token = getToken();
-      const [statsData, interactionData] = await Promise.all([
-        apiRequest('/admin/statistics', { token }),
-        apiRequest('/interactions/dashboard/stats', { token })
+      const token = getToken?.();
+
+      const [
+        totalUsers,
+        pendingUsers,
+        totalCases,
+        pendingCases,
+        caseStatsRows,
+        topCasesRows,
+        recentLogsRows
+      ] = await Promise.all([
+        supabaseRestCount('/profiles?select=id', token),
+        supabaseRestCount('/profiles?select=id&status=eq.pending', token),
+        supabaseRestCount('/cases?select=id', token),
+        supabaseRestCount('/cases?select=id&status=eq.pending', token),
+        supabaseRestRequest('/case_stats?select=*', { token }).then(r => r.data),
+        supabaseRestRequest('/cases_with_stats?select=*&status=eq.published&order=view_count.desc&limit=10', { token }).then(r => r.data),
+        supabaseRestRequest('/audit_logs?select=id,action,entity_type,entity_id,metadata,created_at&order=created_at.desc&limit=5', { token }).then(r => r.data)
       ]);
 
-      const combinedStats = {
-        ...(statsData || {}),
-        ...(interactionData || {})
-      };
+      const caseStats = Array.isArray(caseStatsRows) ? caseStatsRows : [];
+      const sum = (key) => caseStats.reduce((acc, r) => acc + (Number(r?.[key] || 0) || 0), 0);
 
-      setRecentLogs(statsData?.recentLogs || []);
-      setStats(combinedStats);
+      const topCases = (Array.isArray(topCasesRows) ? topCasesRows : []).map((c) => ({
+        id: c.id,
+        logo: c.logo,
+        title: c.title,
+        viewCount: c.view_count || 0,
+        likeCount: c.like_count || 0,
+        commentCount: c.comment_count || 0
+      }));
+
+      const recentLogs = (Array.isArray(recentLogsRows) ? recentLogsRows : []).map((l) => ({
+        id: l.id,
+        username: null,
+        action: l.action,
+        entityType: l.entity_type,
+        entityId: l.entity_id,
+        createdAt: l.created_at
+      }));
+
+      setRecentLogs(recentLogs);
+      setStats({
+        totalUsers,
+        pendingUsers,
+        totalCases,
+        pendingCases,
+        totalViews: sum('view_count'),
+        totalLikes: sum('like_count'),
+        totalComments: sum('comment_count'),
+        topCases
+      });
     } catch (error) {
       console.error('Failed to fetch dashboard data:', error);
     } finally {
       setLoading(false);
     }
   }, [getToken]);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
 
   if (loading) {
     return (

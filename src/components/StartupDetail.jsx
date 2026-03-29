@@ -3,7 +3,109 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import Navbar from './Navbar';
 import Footer from './Footer';
-import { apiRequest } from '../lib/api';
+
+const detailMemoryCache = new Map();
+
+function detailCacheGet(key) {
+  if (detailMemoryCache.has(key)) return detailMemoryCache.get(key);
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    detailMemoryCache.set(key, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function detailCacheSet(key, value) {
+  detailMemoryCache.set(key, value);
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore
+  }
+}
+
+function getSupabaseRestBaseUrl() {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+  if (!baseUrl) throw new Error('Missing VITE_SUPABASE_URL');
+  return `${baseUrl.replace(/\/$/, '')}/rest/v1`;
+}
+
+function getSupabaseAnonKey() {
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!anonKey) throw new Error('Missing VITE_SUPABASE_ANON_KEY');
+  return anonKey;
+}
+
+async function supabaseRestRequest(pathWithQuery, { method = 'GET', token, body, timeoutMs = 10000 } = {}) {
+  const base = getSupabaseRestBaseUrl();
+  const anonKey = getSupabaseAnonKey();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers = {
+      apikey: anonKey,
+      Authorization: `Bearer ${token || anonKey}`
+    };
+
+    const init = {
+      method,
+      headers,
+      signal: controller.signal
+    };
+
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Prefer'] = 'return=representation';
+      init.body = JSON.stringify(body);
+    }
+
+    const res = await fetch(`${base}${pathWithQuery.startsWith('/') ? '' : '/'}${pathWithQuery}`, init);
+    const text = await res.text();
+    const data = text ? (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    })() : null;
+
+    if (!res.ok) {
+      const message = (data && typeof data === 'object' && 'message' in data && data.message)
+        ? data.message
+        : `Request failed: ${res.status}`;
+      const err = new Error(message);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function normalizeCase(row) {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    ...row,
+    caseType: row.caseType ?? row.case_type,
+    productType: row.productType ?? row.product_type,
+    profitAmount: row.profitAmount ?? row.profit_amount,
+    lossAmount: row.lossAmount ?? row.loss_amount,
+    marketPotentialScore: row.marketPotentialScore ?? row.market_potential_score,
+    potentialScale: row.potentialScale ?? row.potential_scale,
+    rebuildPotential: row.rebuildPotential ?? row.rebuild_potential,
+    isRecommended: row.isRecommended ?? row.is_recommended,
+    createdAt: row.createdAt ?? row.created_at,
+    updatedAt: row.updatedAt ?? row.updated_at
+  };
+}
 
 function SectionHeader({ number, title, icon, color = "bg-[#ffeb3b]" }) {
   return (
@@ -53,12 +155,26 @@ function CommentsSection({ caseId, comments, onCommentAdded, stats, user, getTok
     setActionLoading(true);
     try {
       const token = getToken?.();
-      const newComment = await apiRequest(`/interactions/cases/${caseId}/comments`, {
+      const inserted = await supabaseRestRequest('/case_comments', {
         method: 'POST',
         token,
-        body: { content: commentText.trim() },
+        body: {
+          case_id: caseId,
+          user_id: user.id,
+          content: commentText.trim(),
+          status: 'approved'
+        }
       });
-      const userComment = { ...newComment, username: user.username };
+
+      const row = Array.isArray(inserted) ? inserted[0] : inserted;
+      const userComment = {
+        id: row?.id,
+        caseId,
+        userId: user.id,
+        content: commentText.trim(),
+        username: user.username,
+        createdAt: row?.created_at || new Date().toISOString()
+      };
       onCommentAdded(userComment);
       setCommentText('');
       setToast({ message: '评论发表成功', type: 'success' });
@@ -99,7 +215,8 @@ function CommentsSection({ caseId, comments, onCommentAdded, stats, user, getTok
           <button
             type="submit"
             disabled={!user || actionLoading || !commentText.trim()}
-            className="brutal-btn bg-[#00b4d8] text-white px-8 py-3 font-mono uppercase disabled:opacity-50"
+            className="brutal-btn px-8 py-3 font-mono uppercase disabled:opacity-50"
+            style={{ backgroundColor: '#00b4d8', color: '#ffffff' }}
           >
             {actionLoading ? '发布中...' : '✓ 发表评论'}
           </button>
@@ -118,7 +235,7 @@ function CommentsSection({ caseId, comments, onCommentAdded, stats, user, getTok
                   <span className="font-black font-mono text-lg">👤 {comment.username || '匿名用户'}</span>
                 </div>
                 <span className="font-mono text-sm text-gray-500 bg-gray-100 px-3 py-1 border border-gray-300">
-                  {new Date(comment.createdAt).toLocaleString('zh-CN')}
+                  {new Date(comment.createdAt || comment.created_at).toLocaleString('zh-CN')}
                 </span>
               </div>
               <div className="border-l-4 border-[#00b4d8] pl-4">
@@ -162,16 +279,67 @@ export default function StartupDetail() {
   useEffect(() => {
     const fetchCase = async () => {
       try {
-        setLoading(true);
-        const data = await apiRequest(`/interactions/cases/${id}`);
-        setCaseData(data);
+        const cacheKey = `case:detail:${id}`;
+        const cached = detailCacheGet(cacheKey);
+        if (cached && typeof cached === 'object') {
+          const normalizedCached = normalizeCase(cached);
+          setCaseData(normalizedCached);
+          setStats({
+            likeCount: normalizedCached?.like_count || 0,
+            commentCount: normalizedCached?.comment_count || 0,
+            views: { total: normalizedCached?.view_count || 0 }
+          });
+          setLoading(false);
+        } else {
+          setLoading(true);
+        }
+
+        const data = await supabaseRestRequest(`/cases_with_stats?select=*&id=eq.${id}&limit=1`);
+        const row = Array.isArray(data) ? data[0] : null;
+        const normalized = normalizeCase(row);
+
+        let industries = [];
+        try {
+          const rel = await supabaseRestRequest(
+            `/case_industries?select=industries(name,slug)&case_id=eq.${id}&limit=20`
+          );
+          industries = (Array.isArray(rel) ? rel : [])
+            .map((r) => r?.industries?.name)
+            .filter(Boolean);
+        } catch (e) {
+          console.warn('[StartupDetail] industries fetch failed, continuing without industries', e);
+        }
+
+        const merged = normalized ? { ...normalized, industries } : normalized;
+
+        setCaseData(merged);
         setStats({
-          likeCount: data.likeCount || 0,
-          commentCount: data.commentCount || 0,
-          views: data.views || { total: 0 }
+          likeCount: merged?.like_count || 0,
+          commentCount: merged?.comment_count || 0,
+          views: { total: merged?.view_count || 0 }
         });
-        
-        await apiRequest(`/interactions/cases/${id}/view`, { method: 'POST' });
+
+        if (merged) {
+          detailCacheSet(cacheKey, merged);
+        }
+
+        try {
+          await supabaseRestRequest('/rpc/log_case_view', {
+            method: 'POST',
+            body: {
+              p_case_id: id,
+              p_viewer_id: user?.id || null
+            }
+          });
+        } catch {
+          await supabaseRestRequest('/case_views', {
+            method: 'POST',
+            body: {
+              case_id: id,
+              viewer_id: user?.id || null
+            }
+          });
+        }
       } catch (err) {
         setError(err.message);
       } finally {
@@ -181,8 +349,20 @@ export default function StartupDetail() {
 
     const fetchComments = async () => {
       try {
-        const data = await apiRequest(`/interactions/cases/${id}/comments`);
-        setComments(Array.isArray(data) ? data : []);
+        const data = await supabaseRestRequest(
+          `/case_comments_with_username?select=*&case_id=eq.${id}&status=eq.approved&order=created_at.desc&limit=200`
+        );
+
+        const mapped = (Array.isArray(data) ? data : []).map((c) => ({
+          id: c.id,
+          caseId: c.case_id,
+          userId: c.user_id,
+          username: c.username,
+          content: c.content,
+          createdAt: c.created_at
+        }));
+
+        setComments(mapped);
       } catch (err) {
         console.error('获取评论失败:', err);
       }
@@ -191,9 +371,12 @@ export default function StartupDetail() {
     const checkLikeStatus = async () => {
       if (user) {
         try {
-          const token = getToken();
-          const data = await apiRequest(`/interactions/cases/${id}/likes`, { token });
-          setIsLiked(Boolean(data?.liked));
+          const token = getToken?.();
+          const data = await supabaseRestRequest(
+            `/case_likes?select=case_id&case_id=eq.${id}&user_id=eq.${user.id}&limit=1`,
+            { token }
+          );
+          setIsLiked(Array.isArray(data) && data.length > 0);
         } catch (err) {
           console.error('检查点赞状态失败:', err);
         }
@@ -215,18 +398,37 @@ export default function StartupDetail() {
     
     setActionLoading(true);
     try {
-      const token = getToken();
-      const data = await apiRequest(`/interactions/cases/${id}/like`, { method: 'POST', token });
+      const token = getToken?.();
 
-      setIsLiked(Boolean(data?.liked));
-      setStats(prev => ({
-        ...prev,
-        likeCount: prev.likeCount + (data?.liked ? 1 : -1)
-      }));
-      setToast({
-        message: data?.liked ? '点赞成功' : '取消点赞成功',
-        type: 'success'
-      });
+      if (isLiked) {
+        await supabaseRestRequest(`/case_likes?case_id=eq.${id}&user_id=eq.${user.id}`, {
+          method: 'DELETE',
+          token
+        });
+
+        setIsLiked(false);
+        setStats((prev) => ({
+          ...prev,
+          likeCount: Math.max(0, (prev.likeCount || 0) - 1)
+        }));
+        setToast({ message: '取消点赞成功', type: 'success' });
+      } else {
+        await supabaseRestRequest('/case_likes', {
+          method: 'POST',
+          token,
+          body: {
+            case_id: id,
+            user_id: user.id
+          }
+        });
+
+        setIsLiked(true);
+        setStats((prev) => ({
+          ...prev,
+          likeCount: (prev.likeCount || 0) + 1
+        }));
+        setToast({ message: '点赞成功', type: 'success' });
+      }
     } catch (err) {
       console.error('点赞失败:', err);
       setToast({ message: '操作失败', type: 'error' });
@@ -331,6 +533,25 @@ export default function StartupDetail() {
               </span>
             )}
           </div>
+
+          {(caseData.industries && caseData.industries.length > 0) || caseData.custom_industry || caseData.customIndustry ? (
+            <div className="border-t-4 border-gray-200 pt-6">
+              <h3 className="font-black font-mono uppercase text-sm mb-3">🏭 相关行业</h3>
+              <div className="flex flex-wrap gap-2">
+                {(caseData.industries || []).slice(0, 6).map((industry) => (
+                  <span key={industry} className="tag bg-blue-50 border-2 border-blue-300 text-sm px-4 py-2">
+                    {industry}
+                  </span>
+                ))}
+
+                {(caseData.custom_industry || caseData.customIndustry) && (
+                  <span className="tag bg-white border-2 border-gray-300 text-sm px-4 py-2">
+                    备注：{String(caseData.customIndustry || caseData.custom_industry)}
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : null}
 
           {caseData.tags && caseData.tags.length > 0 && (
             <div className="border-t-4 border-gray-200 pt-6">

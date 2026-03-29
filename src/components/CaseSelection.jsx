@@ -21,7 +21,27 @@ export default function CaseSelection() {
   const [sortBy, setSortBy] = useState('publishDate');
   const [sortOrder, setSortOrder] = useState('desc');
 
-  const { items: startups, loading } = useSortedCases(sortBy, sortOrder);
+  const { items: startups, loading, error } = useSortedCases(sortBy, sortOrder);
+
+  if (error) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6">
+        <div className="brutal-card bg-white max-w-2xl w-full p-8">
+          <div className="text-5xl mb-4">❌</div>
+          <h2 className="font-black font-mono text-xl uppercase mb-3">加载失败</h2>
+          <p className="font-mono text-sm text-gray-700 break-words">{String(error?.message || error)}</p>
+          <div className="mt-6">
+            <button
+              onClick={() => window.location.reload()}
+              className="brutal-btn bg-[#ffeb3b] px-6 py-3 font-mono uppercase"
+            >
+              刷新重试
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

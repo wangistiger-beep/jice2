@@ -1,7 +1,92 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import CaseEditor from '../CaseEditor';
-import { apiRequest } from '../../lib/api';
+
+function getSupabaseRestBaseUrl() {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+  if (!baseUrl) throw new Error('Missing VITE_SUPABASE_URL');
+  return `${baseUrl.replace(/\/$/, '')}/rest/v1`;
+}
+
+function getSupabaseAnonKey() {
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!anonKey) throw new Error('Missing VITE_SUPABASE_ANON_KEY');
+  return anonKey;
+}
+
+async function supabaseRestRequest(pathWithQuery, { method = 'GET', token, body, timeoutMs = 15000 } = {}) {
+  const base = getSupabaseRestBaseUrl();
+  const anonKey = getSupabaseAnonKey();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers = {
+      apikey: anonKey,
+      Authorization: `Bearer ${token || anonKey}`
+    };
+
+    const init = {
+      method,
+      headers,
+      signal: controller.signal
+    };
+
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Prefer'] = 'return=representation';
+      init.body = JSON.stringify(body);
+    }
+
+    const res = await fetch(`${base}${pathWithQuery.startsWith('/') ? '' : '/'}${pathWithQuery}`, init);
+    const text = await res.text();
+    const data = text ? (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    })() : null;
+
+    if (!res.ok) {
+      const message = (data && typeof data === 'object' && 'message' in data && data.message)
+        ? data.message
+        : `Request failed: ${res.status}`;
+      const err = new Error(message);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function normalizeCaseForUi(row) {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    ...row,
+    caseType: row.caseType ?? row.case_type,
+    productType: row.productType ?? row.product_type,
+    profitAmount: row.profitAmount ?? row.profit_amount,
+    lossAmount: row.lossAmount ?? row.loss_amount,
+    marketPotentialScore: row.marketPotentialScore ?? row.market_potential_score,
+    potentialScale: row.potentialScale ?? row.potential_scale,
+    rebuildPotential: row.rebuildPotential ?? row.rebuild_potential,
+    reviewNotes: row.reviewNotes ?? row.review_notes,
+    createdAt: row.createdAt ?? row.created_at,
+    updatedAt: row.updatedAt ?? row.updated_at,
+    profile: row.profile ?? {},
+    success: row.success ?? {},
+    failure: row.failure ?? {},
+    assessment: row.assessment ?? {},
+    rebuild: row.rebuild ?? {},
+    execution: row.execution ?? {},
+    monetization: row.monetization ?? {}
+  };
+}
 
 function CaseStatusBadge({ status }) {
   const statusConfig = {
@@ -76,7 +161,8 @@ function CaseRow({ caseItem, onEdit, onDelete, onView }) {
           {caseItem.status === 'published' && (
             <button
               onClick={() => onView(caseItem)}
-              className="brutal-btn bg-blue-500 text-white px-4 py-2 text-sm font-mono uppercase"
+              className="brutal-btn px-4 py-2 text-sm font-mono uppercase"
+              style={{ backgroundColor: '#3b82f6', color: '#ffffff' }}
             >
               👁️ 查看
             </button>
@@ -84,7 +170,8 @@ function CaseRow({ caseItem, onEdit, onDelete, onView }) {
           {caseItem.status === 'rejected' && (
             <button
               onClick={() => onEdit(caseItem)}
-              className="brutal-btn bg-green-500 text-white px-4 py-2 text-sm font-mono uppercase"
+              className="brutal-btn px-4 py-2 text-sm font-mono uppercase"
+              style={{ backgroundColor: '#22c55e', color: '#ffffff' }}
             >
               🔄 重新提交
             </button>
@@ -92,7 +179,8 @@ function CaseRow({ caseItem, onEdit, onDelete, onView }) {
           {caseItem.status !== 'published' && (
             <button
               onClick={() => onDelete(caseItem)}
-              className="brutal-btn bg-red-500 text-white px-4 py-2 text-sm font-mono uppercase"
+              className="brutal-btn px-4 py-2 text-sm font-mono uppercase"
+              style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
             >
               🗑️ 删除
             </button>
@@ -108,27 +196,37 @@ export default function MyCases() {
   const [loading, setLoading] = useState(true);
   const [editingCase, setEditingCase] = useState(null);
   const [filter, setFilter] = useState('all');
-  const { getToken } = useAuth();
+  const { getToken, user } = useAuth();
 
   const fetchMyCases = useCallback(async () => {
     try {
-      const token = getToken();
-      const data = await apiRequest('/cases/my/submissions', { token });
-      setCases(Array.isArray(data) ? data : []);
+      if (!user?.id) {
+        setCases([]);
+        return;
+      }
+
+      const token = getToken?.();
+      const data = await supabaseRestRequest(
+        `/cases?select=id,title,category,product_type,logo,tags,case_type,profit_amount,loss_amount,profile,success,failure,assessment,rebuild,execution,monetization,market_potential_score,potential_scale,rebuild_potential,disclaimer,status,review_notes,created_at,updated_at&created_by=eq.${user.id}&order=created_at.desc&limit=200`,
+        { token }
+      );
+
+      const rows = (Array.isArray(data) ? data : []).map(normalizeCaseForUi);
+      setCases(rows);
     } catch (error) {
       console.error('Failed to fetch cases:', error);
       setCases([]);
     } finally {
       setLoading(false);
     }
-  }, [getToken]);
+  }, [getToken, user?.id]);
 
   useEffect(() => {
     fetchMyCases();
   }, [fetchMyCases]);
 
   const handleEdit = (caseItem) => {
-    setEditingCase(caseItem);
+    setEditingCase(normalizeCaseForUi(caseItem));
   };
 
   const handleDelete = async (caseItem) => {
@@ -137,8 +235,8 @@ export default function MyCases() {
     }
 
     try {
-      const token = getToken();
-      await apiRequest(`/cases/${caseItem.id}`, { method: 'DELETE', token });
+      const token = getToken?.();
+      await supabaseRestRequest(`/cases?id=eq.${caseItem.id}`, { method: 'DELETE', token });
       await fetchMyCases();
     } catch (error) {
       alert('删除失败: ' + error.message);

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import StartupCard from './StartupCard';
 import { useTags } from '../hooks/useTags';
 
@@ -48,6 +48,9 @@ export default function StartupGrid({ startups, searchQuery }) {
   const [activeCategory, setActiveCategory] = useState('全部');
   const [activeCaseType, setActiveCaseType] = useState('all');
   const [activeTag, setActiveTag] = useState(null);
+  const [activeIndustry, setActiveIndustry] = useState(null);
+  const [industryOptions, setIndustryOptions] = useState([]);
+  const [industriesLoading, setIndustriesLoading] = useState(true);
   const { tags, loading: tagsLoading } = useTags();
 
   const dynamicCategories = useMemo(() => {
@@ -70,6 +73,60 @@ export default function StartupGrid({ startups, searchQuery }) {
     return ["全部", ...Array.from(mergedSet).filter(cat => cat !== "全部").sort()];
   }, [startups]);
 
+  useEffect(() => {
+    const fetchIndustries = async () => {
+      try {
+        setIndustriesLoading(true);
+        const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+        const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
+        if (!baseUrl || !anonKey) {
+          throw new Error('Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY');
+        }
+
+        const url = new URL(`${baseUrl.replace(/\/$/, '')}/rest/v1/industries`);
+        url.searchParams.set('select', 'name,is_active');
+        url.searchParams.set('is_active', 'eq.true');
+        url.searchParams.set('order', 'name.asc');
+        url.searchParams.set('limit', '500');
+
+        const res = await fetch(url.toString(), {
+          method: 'GET',
+          headers: {
+            apikey: anonKey,
+            Authorization: `Bearer ${anonKey}`
+          }
+        });
+
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          throw new Error(`Supabase REST error ${res.status}: ${text || res.statusText}`);
+        }
+
+        const rows = await res.json();
+        const names = (Array.isArray(rows) ? rows : [])
+          .map((r) => r?.name)
+          .filter(Boolean);
+        setIndustryOptions(Array.from(new Set(names)).sort());
+      } catch (e) {
+        console.warn('[StartupGrid] industries fetch failed, falling back to dynamic industries', e);
+        const set = new Set();
+        startups.forEach((s) => {
+          if (Array.isArray(s.industries)) {
+            s.industries.forEach((it) => {
+              if (it && String(it).trim()) set.add(String(it).trim());
+            });
+          }
+        });
+        setIndustryOptions(Array.from(set).sort());
+      } finally {
+        setIndustriesLoading(false);
+      }
+    };
+
+    fetchIndustries();
+  }, [startups]);
+
   const filtered = startups.filter((s) => {
     const matchesQuery = !searchQuery ||
       s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -85,7 +142,10 @@ export default function StartupGrid({ startups, searchQuery }) {
     const matchesTag = !activeTag ||
       (s.causes && s.causes.includes(activeTag));
 
-    return matchesQuery && matchesCategory && matchesCaseType && matchesTag;
+    const matchesIndustry = !activeIndustry ||
+      (s.industries && Array.isArray(s.industries) && s.industries.includes(activeIndustry));
+
+    return matchesQuery && matchesCategory && matchesCaseType && matchesTag && matchesIndustry;
   });
 
   return (
@@ -128,8 +188,9 @@ export default function StartupGrid({ startups, searchQuery }) {
             <button
               onClick={() => setActiveTag(null)}
               className={`brutal-btn px-3 py-1.5 text-xs font-mono uppercase ${
-                !activeTag ? 'bg-[#00b4d8] text-white' : 'bg-white'
+                !activeTag ? '' : 'bg-white'
               }`}
+              style={!activeTag ? { backgroundColor: '#00b4d8', color: '#ffffff' } : undefined}
             >
               全部标签
             </button>
@@ -140,13 +201,49 @@ export default function StartupGrid({ startups, searchQuery }) {
             ) : (
               tags.slice(0, 20).map((tag) => (
                 <button
-                  key={tag.id}
-                  onClick={() => setActiveTag(activeTag === tag.name ? null : tag.name)}
+                  key={tag}
+                  onClick={() => setActiveTag(activeTag === tag ? null : tag)}
                   className={`brutal-btn px-3 py-1.5 text-xs font-mono uppercase ${
-                    activeTag === tag.name ? 'bg-[#00b4d8] text-white' : 'bg-white'
+                    activeTag === tag ? '' : 'bg-white'
                   }`}
+                  style={activeTag === tag ? { backgroundColor: '#00b4d8', color: '#ffffff' } : undefined}
                 >
-                  {tag.name} ({tag.caseCount})
+                  {tag}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {industryOptions.length > 0 && (
+        <div className="mb-8">
+          <h4 className="font-black font-mono text-sm uppercase mb-3">🏭 行业筛选</h4>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setActiveIndustry(null)}
+              className={`brutal-btn px-3 py-1.5 text-xs font-mono uppercase ${
+                !activeIndustry ? '' : 'bg-white'
+              }`}
+              style={!activeIndustry ? { backgroundColor: '#00b4d8', color: '#ffffff' } : undefined}
+            >
+              全部行业
+            </button>
+            {industriesLoading ? (
+              <div className="brutal-btn bg-gray-100 px-3 py-1.5 text-xs font-mono uppercase">
+                加载中...
+              </div>
+            ) : (
+              industryOptions.slice(0, 60).map((industry) => (
+                <button
+                  key={industry}
+                  onClick={() => setActiveIndustry(activeIndustry === industry ? null : industry)}
+                  className={`brutal-btn px-3 py-1.5 text-xs font-mono uppercase ${
+                    activeIndustry === industry ? '' : 'bg-white'
+                  }`}
+                  style={activeIndustry === industry ? { backgroundColor: '#00b4d8', color: '#ffffff' } : undefined}
+                >
+                  {industry}
                 </button>
               ))
             )}

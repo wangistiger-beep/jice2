@@ -22,9 +22,10 @@ export default function NewHome() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
 
-  const { items: startups, loading: loadingCases } = useSortedCases(sortBy, sortOrder);
-  const { items: recommendedStartups, loading: loadingRecommended } = useRecommendedCases();
+  const { items: startups, loading: loadingCases, error: casesError } = useSortedCases(sortBy, sortOrder);
+  const { items: recommendedStartups, loading: loadingRecommended, error: recommendedError } = useRecommendedCases();
   const loading = loadingCases || loadingRecommended;
+  const error = casesError || recommendedError;
 
   const filteredStartups = startups.filter(s => {
     if (!searchQuery.trim()) return true;
@@ -39,6 +40,26 @@ export default function NewHome() {
 
   const successCases = filteredStartups.filter(s => s.caseType === 'success').slice(0, 10);
   const failureCases = filteredStartups.filter(s => s.caseType === 'failure').slice(0, 10);
+
+  if (error) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6">
+        <div className="brutal-card bg-white max-w-2xl w-full p-8">
+          <div className="text-5xl mb-4">❌</div>
+          <h2 className="font-black font-mono text-xl uppercase mb-3">加载失败</h2>
+          <p className="font-mono text-sm text-gray-700 break-words">{String(error?.message || error)}</p>
+          <div className="mt-6">
+            <button
+              onClick={() => window.location.reload()}
+              className="brutal-btn bg-[#ffeb3b] px-6 py-3 font-mono uppercase"
+            >
+              刷新重试
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -125,7 +146,8 @@ export default function NewHome() {
             </div>
             <button
               onClick={() => setShowSearch(!showSearch)}
-              className="brutal-btn bg-[#00b4d8] text-white px-6 py-3 font-mono uppercase"
+              className="brutal-btn px-6 py-3 font-mono uppercase"
+              style={{ backgroundColor: '#00b4d8', color: '#ffffff' }}
             >
               🔍 {showSearch ? '隐藏搜索' : '搜索案例'}
             </button>
